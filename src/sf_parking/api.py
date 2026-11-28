@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from .calibration import load_calibrator
 from .database import connect, transaction
 from .decision import ParkingCandidate, radius_probability, rank_candidates
+from .engine import haversine_m
 
 SF_TZ = ZoneInfo("America/Los_Angeles")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,9 @@ DEFAULT_CALIBRATOR = REPO_ROOT / "models" / "paid_state_probability_calibrator.j
 VALID_REPORT_STATUSES = frozenset({"open", "taken", "blocked", "sweeping"})
 BASE_REPORT_POINTS = 10
 METER_TAGGED_BONUS_POINTS = 5
+CONFIRMATION_POINTS = 5
+MAX_GPS_DISTANCE_M = 250.0
+REPORT_COOLDOWN_SECONDS = 60
 
 
 class APIValidationError(ValueError):
@@ -153,6 +157,38 @@ def parse_nearby_params(params: dict[str, list[str]]) -> NearbyQuery:
     )
 
 
+def verify_gps_proximity(
+    *,
+    spot_latitude: float,
+    spot_longitude: float,
+    reporter_latitude: float | None,
+    reporter_longitude: float | None,
+    max_distance_m: float = MAX_GPS_DISTANCE_M,
+) -> bool:
+    """Verify reporter GPS is within *max_distance_m* of the reported spot.
+
+    Returns ``True`` when reporter coordinates are supplied and within range,
+    ``False`` when reporter GPS is omitted, and raises ``APIValidationError``
+    when the reporter is too far away (anti-spoofing / anti-spam).
+    """
+    if reporter_latitude is None and reporter_longitude is None:
+        return False
+    if reporter_latitude is None or reporter_longitude is None:
+        raise APIValidationError(
+            "reporter_latitude and reporter_longitude must both be provided"
+        )
+    if not (-90.0 <= reporter_latitude <= 90.0 and -180.0 <= reporter_longitude <= 180.0):
+        raise APIValidationError("reporter GPS coordinates out of range")
+    distance = haversine_m(
+        spot_latitude, spot_longitude, reporter_latitude, reporter_longitude
+    )
+    if distance > max_distance_m:
+        raise APIValidationError(
+            f"reporter GPS is {distance:.0f}m from spot (max {max_distance_m:.0f}m)"
+        )
+    return True
+
+
 def validate_report_payload(payload: Any) -> dict[str, Any]:
     """Validate JSON body for ``POST /api/reports``."""
     if not isinstance(payload, dict):
@@ -177,6 +213,21 @@ def validate_report_payload(payload: Any) -> dict[str, Any]:
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
         raise APIValidationError("latitude/longitude out of range")
 
+    rep_lat_raw = payload.get("reporter_latitude")
+    rep_lon_raw = payload.get("reporter_longitude")
+    try:
+        rep_lat = float(rep_lat_raw) if rep_lat_raw not in (None, "") else None
+        rep_lon = float(rep_lon_raw) if rep_lon_raw not in (None, "") else None
+    except (TypeError, ValueError) as exc:
+        raise APIValidationError("reporter GPS coordinates must be numeric") from exc
+
+    gps_verified = verify_gps_proximity(
+        spot_latitude=lat,
+        spot_longitude=lon,
+        reporter_latitude=rep_lat,
+        reporter_longitude=rep_lon,
+    )
+
     post_id_raw = payload.get("post_id")
     post_id = str(post_id_raw).strip() if post_id_raw not in (None, "") else None
     notes_raw = payload.get("notes")
@@ -186,6 +237,9 @@ def validate_report_payload(payload: Any) -> dict[str, Any]:
         "user_id": user_id,
         "latitude": lat,
         "longitude": lon,
+        "reporter_latitude": rep_lat,
+        "reporter_longitude": rep_lon,
+        "gps_verified": gps_verified,
         "status": status,
         "post_id": post_id,
         "notes": notes,
@@ -458,20 +512,42 @@ def submit_spot_report(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
     """Store a crowdsourced spot report and award GasBuddy-style points."""
     awarded = points_for_report(post_id=payload["post_id"])
     reason = "spot_report_meter" if payload["post_id"] else "spot_report"
+    cooldown_cutoff = datetime.now(UTC) - timedelta(seconds=REPORT_COOLDOWN_SECONDS)
     with transaction(conn):
+        recent = conn.run(
+            """
+            SELECT 1 FROM spot_reports
+            WHERE user_id = :user_id AND reported_at >= :cutoff
+            LIMIT 1
+            """,
+            user_id=payload["user_id"],
+            cutoff=cooldown_cutoff,
+        )
+        if recent:
+            raise APIValidationError(
+                f"please wait {REPORT_COOLDOWN_SECONDS}s between spot reports"
+            )
+
         report_id = int(
             conn.run(
                 """
                 INSERT INTO spot_reports
-                    (user_id, post_id, latitude, longitude, status, notes, points_awarded)
+                    (user_id, post_id, latitude, longitude,
+                     reporter_latitude, reporter_longitude, gps_verified,
+                     status, notes, points_awarded)
                 VALUES
-                    (:user_id, :post_id, :lat, :lon, :status, :notes, :points)
+                    (:user_id, :post_id, :lat, :lon,
+                     :rep_lat, :rep_lon, :gps_verified,
+                     :status, :notes, :points)
                 RETURNING report_id
                 """,
                 user_id=payload["user_id"],
                 post_id=payload["post_id"],
                 lat=payload["latitude"],
                 lon=payload["longitude"],
+                rep_lat=payload.get("reporter_latitude"),
+                rep_lon=payload.get("reporter_longitude"),
+                gps_verified=bool(payload.get("gps_verified", False)),
                 status=payload["status"],
                 notes=payload["notes"],
                 points=awarded,
@@ -497,10 +573,117 @@ def submit_spot_report(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "report_id": report_id,
         "status": payload["status"],
+        "gps_verified": bool(payload.get("gps_verified", False)),
         "points_awarded": awarded,
         "total_points": total_points,
         "tier": tier_for_points(total_points),
     }
+
+
+def confirm_spot_report(
+    conn: Any,
+    *,
+    report_id: int,
+    user_id: str,
+    agrees: bool = True,
+) -> dict[str, Any]:
+    """Peer-confirm another user's spot report and award confirmation bonuses."""
+    clean_user = str(user_id or "").strip()
+    if not clean_user or len(clean_user) > 64:
+        raise APIValidationError("user_id is required (1..64 characters)")
+
+    with transaction(conn):
+        rows = conn.run(
+            "SELECT user_id, status FROM spot_reports WHERE report_id = :rid",
+            rid=report_id,
+        )
+        if not rows:
+            raise APIValidationError(f"report {report_id} not found")
+        reporter_id = rows[0][0]
+        if reporter_id == clean_user:
+            raise APIValidationError("cannot confirm your own spot report")
+
+        inserted = conn.run(
+            """
+            INSERT INTO spot_report_confirmations (report_id, user_id, agrees)
+            VALUES (:rid, :uid, :agrees)
+            ON CONFLICT (report_id, user_id) DO NOTHING
+            RETURNING confirmation_id
+            """,
+            rid=report_id,
+            uid=clean_user,
+            agrees=agrees,
+        )
+        if not inserted:
+            raise APIValidationError("you have already confirmed this report")
+
+        awarded = CONFIRMATION_POINTS
+        conn.run(
+            """
+            INSERT INTO user_points_ledger (user_id, report_id, points, reason)
+            VALUES (:uid, :rid, :points, 'peer_confirmation')
+            """,
+            uid=clean_user,
+            rid=report_id,
+            points=awarded,
+        )
+        if agrees:
+            conn.run(
+                """
+                UPDATE spot_reports
+                SET confirmations_count = confirmations_count + 1
+                WHERE report_id = :rid
+                """,
+                rid=report_id,
+            )
+            conn.run(
+                """
+                INSERT INTO user_points_ledger (user_id, report_id, points, reason)
+                VALUES (:uid, :rid, :points, 'confirmation_bonus')
+                """,
+                uid=reporter_id,
+                rid=report_id,
+                points=CONFIRMATION_POINTS,
+            )
+
+        total_points = int(
+            conn.run(
+                "SELECT COALESCE(SUM(points), 0) FROM user_points_ledger WHERE user_id = :uid",
+                uid=clean_user,
+            )[0][0]
+        )
+
+    return {
+        "report_id": report_id,
+        "agrees": agrees,
+        "points_awarded": awarded,
+        "total_points": total_points,
+        "tier": tier_for_points(total_points),
+    }
+
+
+def query_leaderboard(conn: Any, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Return top SF Parking contributors ranked by total points."""
+    capped = max(1, min(100, int(limit)))
+    rows = conn.run(
+        f"""
+        SELECT user_id, COALESCE(SUM(points), 0) AS total_points, COUNT(*) AS entries
+        FROM user_points_ledger
+        GROUP BY user_id
+        ORDER BY total_points DESC, user_id ASC
+        LIMIT {capped}
+        """
+    )
+    return [
+        {
+            "rank": idx,
+            "user_id": r[0],
+            "total_points": int(r[1]),
+            "contributions": int(r[2]),
+            "tier": tier_for_points(int(r[1])),
+        }
+        for idx, r in enumerate(rows, 1)
+    ]
 
 
 def query_user_points(conn: Any, user_id: str) -> dict[str, Any]:
@@ -648,6 +831,23 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
                     conn.close()
                 return
 
+            if path == "/api/leaderboard":
+                raw_limit = (params.get("limit") or ["20"])[0]
+                try:
+                    lim = int(raw_limit)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid limit"})
+                    return
+                conn = connect(database_url)
+                try:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"leaderboard": query_leaderboard(conn, limit=lim)},
+                    )
+                finally:
+                    conn.close()
+                return
+
             if path.startswith("/api/users/") and path.endswith("/points"):
                 user_id = unquote(path[len("/api/users/") : -len("/points")]).strip("/")
                 if not user_id or len(user_id) > 64:
@@ -664,7 +864,37 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
-            if parsed.path != "/api/reports":
+            path = parsed.path
+
+            if path.startswith("/api/reports/") and path.endswith("/confirm"):
+                raw_id = path[len("/api/reports/") : -len("/confirm")].strip("/")
+                try:
+                    report_id = int(raw_id)
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0 or length > 4_096:
+                        raise APIValidationError("invalid request body size")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise APIValidationError("JSON body must be an object")
+                    user_id = str(body.get("user_id") or "").strip()
+                    agrees = bool(body.get("agrees", True))
+                except (ValueError, APIValidationError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+
+                conn = connect(database_url)
+                try:
+                    result = confirm_spot_report(
+                        conn, report_id=report_id, user_id=user_id, agrees=agrees
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                except APIValidationError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                finally:
+                    conn.close()
+                return
+
+            if path != "/api/reports":
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
                 return
 
@@ -682,6 +912,8 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
             try:
                 result = submit_spot_report(conn, payload)
                 self._send_json(HTTPStatus.CREATED, result)
+            except APIValidationError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             finally:
                 conn.close()
 

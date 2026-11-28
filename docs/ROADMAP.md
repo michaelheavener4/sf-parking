@@ -111,7 +111,8 @@ Adapters and accuracy upgrades without touching core loading code:
 
 - [x] Off-street garage availability adapter (`qahs-fevu` → `garage_availability`, `DataSFGarageAvailabilityAdapter`).
 - [ ] Parking citations, street sweeping schedules, and temporary closures / events.
-- [ ] Run spatial, state-change, and event-driven tournaments on live production Postgres data and promote the calibrated winner into `scripts/run_hourly_forecast.py` once it clears the promotion gates in `docs/ML_SYSTEM.md`.
+- [x] Automated promotion-gate evaluator (`scripts/promote_model.py`) enforcing `docs/ML_SYSTEM.md` criteria and writing `models/active_model.json`.
+- [ ] Run spatial, state-change, and event-driven tournaments on live production Postgres data and promote the calibrated winner into `scripts/run_hourly_forecast.py`.
 
 ## V0.5: User-facing Prediction API + Map Web UI (shipped foundation)
 
@@ -130,12 +131,12 @@ Turn drivers into a live ground-truth sensor network that both rewards contribut
 - [x] REST API (`POST /api/reports`, `GET /api/reports/nearby`, `GET /api/users/{id}/points`) with points (+10 base, +5 meter-tagged bonus) and contributor tiers (`Scout`, `Spotter`, `Navigator`, `SF Legend`).
 - [x] Real-time blending (`blend_report_probability`): fresh reports pull nearby meter availability predictions with exponential recency decay.
 - [x] Web reporting controls in the Map UI (report Open/Taken from pin or meter popup).
-- [ ] Anti-abuse & verification: authenticated user accounts, GPS proximity validation, peer-confirmation bonuses, and feeding verified reports back into ML retraining labels.
+- [x] Anti-abuse & verification foundation: GPS proximity check (`<=250m`), 60s per-user report cooldown, peer confirmation endpoint (`POST /api/reports/{id}/confirm`, +5 pts bonus), contributor leaderboard (`GET /api/leaderboard`), and verified-report ML label exporter (`scripts/export_verified_reports.py`).
+- [ ] Authenticated user accounts (OAuth / Apple / Google sign-in) and feeding exported labels into scheduled ML retraining.
 
-## V1.0: Native Mobile App (planned)
+## V1.0: Native Mobile App (scaffold shipped)
 
-Mobile client (React Native / Expo or native iOS/Android) consuming the existing REST API:
+Expo / React Native client (`mobile/`) consuming the existing REST API:
 
-- [ ] Live GPS-centered map with one-tap "I'm leaving / Spot open" and "Spot taken" reporting.
-- [ ] Gamification: streaks, neighborhood leaderboards, badges, and reward redemptions.
-- [ ] Arrival-time parking alerts and turn-by-turn handoff to Apple/Google Maps.
+- [x] Expo + React Native scaffold (`mobile/App.tsx`, `mobile/src/api.ts`) with GPS-centered predictions, one-tap Open/Taken spot reporting, peer confirmations, and contributor leaderboard.
+- [ ] Interactive native map view (`react-native-maps`), push arrival-time alerts, streaks/rewards, and App Store / Play Store release.

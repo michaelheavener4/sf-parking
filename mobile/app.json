@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "SF Parking",
+    "slug": "sf-parking",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "SF Parking uses your location to predict nearby open parking spaces and verify spot reports."
+      }
+    },
+    "android": {
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
+    }
+  }
+}

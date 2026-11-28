@@ -20,6 +20,7 @@ from sf_parking.api import (
     points_for_report,
     tier_for_points,
     validate_report_payload,
+    verify_gps_proximity,
 )
 from sf_parking.database import apply_migrations
 from sf_parking.ingestion import load_sources, resolve_adapter
@@ -127,3 +128,68 @@ def test_blend_report_probability_decays_with_age() -> None:
 
     assert fresh_open > old_open > 0.30
     assert fresh_taken < 0.35
+
+
+def test_verify_gps_proximity_enforces_distance_bound() -> None:
+    assert (
+        verify_gps_proximity(
+            spot_latitude=37.7763,
+            spot_longitude=-122.4243,
+            reporter_latitude=None,
+            reporter_longitude=None,
+        )
+        is False
+    )
+    assert (
+        verify_gps_proximity(
+            spot_latitude=37.7763,
+            spot_longitude=-122.4243,
+            reporter_latitude=37.7765,
+            reporter_longitude=-122.4241,
+        )
+        is True
+    )
+    with pytest.raises(APIValidationError, match="from spot"):
+        verify_gps_proximity(
+            spot_latitude=37.7763,
+            spot_longitude=-122.4243,
+            reporter_latitude=37.8000,
+            reporter_longitude=-122.4000,
+        )
+
+
+def test_promote_model_evaluates_tournament_gates() -> None:
+    from scripts.export_verified_reports import status_to_availability_label
+    from scripts.promote_model import evaluate_candidate_report
+
+    passing = evaluate_candidate_report(
+        {
+            "model": "spatial_dynamic_delta_v1",
+            "results": {
+                "persistence": {"mae": 0.12},
+                "state_change_reconstructed": {"mae": 0.09},
+            },
+            "transitions": {
+                "0.1": {
+                    "persistence": {"mae": 0.25},
+                    "state_change": {"mae": 0.18},
+                }
+            },
+        }
+    )
+    assert passing["eligible"] is True
+    assert passing["mae_gain"] == pytest.approx(0.03)
+
+    failing = evaluate_candidate_report(
+        {
+            "model": "worse_model",
+            "results": {
+                "persistence": {"mae": 0.10},
+                "state_change_reconstructed": {"mae": 0.11},
+            },
+        }
+    )
+    assert failing["eligible"] is False
+
+    assert status_to_availability_label("open") == 1.0
+    assert status_to_availability_label("taken") == 0.0
