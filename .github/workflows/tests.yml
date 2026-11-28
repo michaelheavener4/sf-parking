@@ -30,4 +30,5 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install --upgrade pip
       - run: pip install -e '.[dev,ml]'
+      - run: python scripts/bootstrap_db.py
       - run: python -m pytest -q

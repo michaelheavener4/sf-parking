@@ -2,14 +2,15 @@
 
 ## One-command Docker Compose Stack
 
-Launch PostgreSQL + PostGIS, run all schema migrations automatically, and start the Prediction + Crowdsourcing API & Map Web UI:
+Launch PostgreSQL + PostGIS, run all schema migrations automatically, start the authenticated Prediction + Crowdsourcing API & Map Web UI, start the hourly forecast worker, and expose automatic HTTPS via Caddy:
 
 ```bash
 export POSTGRES_PASSWORD="choose-a-strong-password"
+export DOMAIN="parking.yourdomain.com"   # omit for localhost
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-The interactive Map Web UI and REST API will be available at `http://localhost:8000` (with `--require-auth` enabled on write endpoints).
+The interactive Map Web UI and REST API will be available at `https://$DOMAIN` (or `http://localhost:8000` directly) with `--require-auth` enabled on write endpoints.
 
 ## Initial Data & Model Population
 

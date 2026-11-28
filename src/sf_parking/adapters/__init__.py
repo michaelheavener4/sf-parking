@@ -9,7 +9,9 @@ from .datasf import (
     DataSFGarageAvailabilityAdapter,
     DataSFMeterPoliciesAdapter,
     DataSFMeterTransactionsAdapter,
+    DataSFParkingCitationsAdapter,
     DataSFParkingMetersAdapter,
+    DataSFStreetSweepingAdapter,
 )
 
 ADAPTERS = {
@@ -17,6 +19,8 @@ ADAPTERS = {
     DataSFParkingMetersAdapter.registry_key: DataSFParkingMetersAdapter,
     DataSFMeterPoliciesAdapter.registry_key: DataSFMeterPoliciesAdapter,
     DataSFGarageAvailabilityAdapter.registry_key: DataSFGarageAvailabilityAdapter,
+    DataSFStreetSweepingAdapter.registry_key: DataSFStreetSweepingAdapter,
+    DataSFParkingCitationsAdapter.registry_key: DataSFParkingCitationsAdapter,
 }
 
 __all__ = [
@@ -24,5 +28,7 @@ __all__ = [
     "DataSFGarageAvailabilityAdapter",
     "DataSFMeterPoliciesAdapter",
     "DataSFMeterTransactionsAdapter",
+    "DataSFParkingCitationsAdapter",
     "DataSFParkingMetersAdapter",
+    "DataSFStreetSweepingAdapter",
 ]

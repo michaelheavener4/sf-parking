@@ -54,5 +54,40 @@ services:
       - "8000"
       - "--require-auth"
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-sf_parking}
+      FORECAST_INTERVAL_SECONDS: ${FORECAST_INTERVAL_SECONDS:-3600}
+      FORECAST_MAX_HORIZON: ${FORECAST_MAX_HORIZON:-6}
+    volumes:
+      - ./models:/app/models:ro
+    command: ["python3", "scripts/hourly_worker.py"]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
 volumes:
   sf_parking_pgdata:
+  caddy_data:
+  caddy_config:

@@ -394,3 +394,205 @@ class DataSFGarageAvailabilityAdapter:
         finally:
             if owned:
                 client.close()
+
+
+STREET_SWEEPING_DATASET = "yhqp-riqs"
+PARKING_CITATIONS_DATASET = "ab4h-6ztd"
+
+_WEEKDAY_MAP = {
+    "mon": "Monday",
+    "monday": "Monday",
+    "tue": "Tuesday",
+    "tues": "Tuesday",
+    "tuesday": "Tuesday",
+    "wed": "Wednesday",
+    "wednesday": "Wednesday",
+    "thu": "Thursday",
+    "thur": "Thursday",
+    "thurs": "Thursday",
+    "thursday": "Thursday",
+    "fri": "Friday",
+    "friday": "Friday",
+    "sat": "Saturday",
+    "saturday": "Saturday",
+    "sun": "Sunday",
+    "sunday": "Sunday",
+}
+
+
+def _flag_bool(value: Any) -> bool:
+    return str(value or "").strip().lower() in {"1", "y", "yes", "true", "t"}
+
+
+def normalize_sweeping_row(row: dict[str, Any]) -> IngestionRecord:
+    """Normalize one DataSF street sweeping schedule row (``yhqp-riqs``)."""
+    cnn = str(row.get("cnn") or "").strip()
+    raw_day = str(row.get("weekday") or row.get("fullname") or "").strip().lower()
+    weekday = _WEEKDAY_MAP.get(raw_day)
+    if not cnn or not weekday:
+        raise ValueError(f"street sweeping row missing cnn/weekday: {row!r}")
+
+    from_hour = int(float(row["fromhour"]))
+    to_hour = int(float(row["tohour"]))
+    side = str(row.get("cnnrightleft") or "").strip()
+
+    return IngestionRecord(
+        key=(cnn, side, weekday, from_hour, to_hour),
+        values={
+            "cnn": cnn,
+            "corridor": row.get("corridor") or None,
+            "limits": row.get("limits") or None,
+            "cnn_right_left": side,
+            "block_side": row.get("blockside") or None,
+            "weekday": weekday,
+            "from_hour": from_hour,
+            "to_hour": to_hour,
+            "week1": _flag_bool(row.get("week1")),
+            "week2": _flag_bool(row.get("week2")),
+            "week3": _flag_bool(row.get("week3")),
+            "week4": _flag_bool(row.get("week4")),
+            "week5": _flag_bool(row.get("week5")),
+            "holidays": _flag_bool(row.get("holidays")),
+        },
+        source_timestamp=None,
+    )
+
+
+def is_sweeping_active(schedule: dict[str, Any], local_dt: datetime) -> bool:
+    """Return True if *schedule* prohibits parking at *local_dt* (Pacific time)."""
+    if schedule.get("weekday") != local_dt.strftime("%A"):
+        return False
+    week_of_month = (local_dt.day - 1) // 7 + 1
+    if not schedule.get(f"week{week_of_month}", False):
+        return False
+    from_hour = int(schedule["from_hour"])
+    to_hour = int(schedule["to_hour"])
+    return from_hour <= local_dt.hour < to_hour
+
+
+def normalize_citation_row(row: dict[str, Any]) -> IngestionRecord:
+    """Normalize one DataSF parking citation row (``ab4h-6ztd``)."""
+    citation_number = str(row.get("citation_number") or "").strip()
+    if not citation_number:
+        raise ValueError(f"citation row missing citation_number: {row!r}")
+
+    issued_at = parse_socrata_timestamp(row.get("citation_issued_datetime"))
+    fine_raw = row.get("fine_amount")
+    fine_amount = float(fine_raw) if fine_raw not in (None, "") else None
+
+    geom = row.get("geom")
+    lat = row.get("latitude")
+    lon = row.get("longitude")
+    if (lat in (None, "") or lon in (None, "")) and isinstance(geom, dict):
+        coords = geom.get("coordinates")
+        if isinstance(coords, list) and len(coords) >= 2:
+            lon, lat = coords[0], coords[1]
+
+    return IngestionRecord(
+        key=(citation_number,),
+        values={
+            "citation_number": citation_number,
+            "issued_at": issued_at,
+            "violation_code": row.get("violation") or None,
+            "violation_desc": row.get("violation_desc") or None,
+            "street_location": row.get("citation_location") or None,
+            "fine_amount": fine_amount,
+            "latitude": float(lat) if lat not in (None, "") else None,
+            "longitude": float(lon) if lon not in (None, "") else None,
+        },
+        source_timestamp=issued_at,
+    )
+
+
+class DataSFStreetSweepingAdapter:
+    """Streams SFMTA street sweeping schedules from DataSF (``yhqp-riqs``)."""
+
+    name = "sfmta_street_sweeping"
+    registry_key = "datasf_street_sweeping"
+    target_table = "street_sweeping_schedules"
+    columns = [
+        "cnn",
+        "corridor",
+        "limits",
+        "cnn_right_left",
+        "block_side",
+        "weekday",
+        "from_hour",
+        "to_hour",
+        "week1",
+        "week2",
+        "week3",
+        "week4",
+        "week5",
+        "holidays",
+    ]
+    conflict_columns = ["cnn", "cnn_right_left", "weekday", "from_hour", "to_hour"]
+
+    def __init__(self, client: DataSFClient | None = None) -> None:
+        self._client = client
+
+    def fetch(self, options: dict[str, Any]) -> Iterable[IngestionRecord | InvalidRecord]:
+        client = self._client or DataSFClient(timeout=120)
+        owned = self._client is None
+        try:
+            for raw in client.iter_rows(
+                STREET_SWEEPING_DATASET,
+                where=options.get("where"),
+                order=":id",
+                batch_size=int(options.get("page_size", DEFAULT_PAGE_SIZE)),
+            ):
+                try:
+                    yield normalize_sweeping_row(raw)
+                except (ValueError, TypeError, KeyError) as exc:
+                    yield InvalidRecord(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if owned:
+                client.close()
+
+
+class DataSFParkingCitationsAdapter:
+    """Streams SFMTA parking citations from DataSF (``ab4h-6ztd``)."""
+
+    name = "sfmta_parking_citations"
+    registry_key = "datasf_parking_citations"
+    target_table = "parking_citations"
+    columns = [
+        "citation_number",
+        "issued_at",
+        "violation_code",
+        "violation_desc",
+        "street_location",
+        "fine_amount",
+        "latitude",
+        "longitude",
+    ]
+    conflict_columns = ["citation_number"]
+
+    def __init__(self, client: DataSFClient | None = None) -> None:
+        self._client = client
+
+    def fetch(self, options: dict[str, Any]) -> Iterable[IngestionRecord | InvalidRecord]:
+        client = self._client or DataSFClient(timeout=120)
+        owned = self._client is None
+        try:
+            window_days = int(options.get("window_days", 7))
+            where = options.get("where")
+            if not where and window_days > 0:
+                since = (
+                    datetime.now(UTC).astimezone(SOURCE_TZ).replace(tzinfo=None)
+                    - timedelta(days=window_days)
+                ).strftime("%Y-%m-%dT%H:%M:%S")
+                where = f"citation_issued_datetime >= '{since}'"
+            for raw in client.iter_rows(
+                PARKING_CITATIONS_DATASET,
+                where=where,
+                order=":id",
+                batch_size=int(options.get("page_size", DEFAULT_PAGE_SIZE)),
+            ):
+                try:
+                    yield normalize_citation_row(raw)
+                except (ValueError, TypeError, KeyError) as exc:
+                    yield InvalidRecord(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if owned:
+                client.close()

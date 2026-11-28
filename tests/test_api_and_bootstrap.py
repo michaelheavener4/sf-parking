@@ -10,9 +10,16 @@ from sf_parking.adapters import (
     ADAPTERS,
     DataSFGarageAvailabilityAdapter,
     DataSFMeterPoliciesAdapter,
+    DataSFParkingCitationsAdapter,
     DataSFParkingMetersAdapter,
+    DataSFStreetSweepingAdapter,
 )
-from sf_parking.adapters.datasf import normalize_garage_row
+from sf_parking.adapters.datasf import (
+    is_sweeping_active,
+    normalize_citation_row,
+    normalize_garage_row,
+    normalize_sweeping_row,
+)
 from sf_parking.api import (
     APIValidationError,
     blend_report_probability,
@@ -225,3 +232,52 @@ def test_auth_tokens_and_daily_streaks() -> None:
     assert compute_next_streak(
         current_streak=5, last_report_date=date(2026, 11, 20), today=today
     ) == (1, 0)
+
+
+def test_street_sweeping_and_citations_adapters() -> None:
+    from datetime import datetime
+
+    sources = load_sources(REPO_ROOT / "config" / "sources.yaml")
+    assert isinstance(
+        resolve_adapter(sources["sfmta_street_sweeping"]),
+        DataSFStreetSweepingAdapter,
+    )
+    assert isinstance(
+        resolve_adapter(sources["sfmta_parking_citations"]),
+        DataSFParkingCitationsAdapter,
+    )
+
+    sw = normalize_sweeping_row(
+        {
+            "cnn": "1234000",
+            "corridor": "Valencia St",
+            "weekday": "Tue",
+            "fromhour": "9",
+            "tohour": "11",
+            "cnnrightleft": "L",
+            "week1": "1",
+            "week3": "1",
+        }
+    )
+    assert sw.values["weekday"] == "Tuesday"
+    assert sw.values["week1"] is True
+    assert sw.values["week2"] is False
+    # 2026-12-01 is the 1st Tuesday of December 2026
+    assert is_sweeping_active(sw.values, datetime(2026, 12, 1, 9, 30)) is True
+    assert is_sweeping_active(sw.values, datetime(2026, 12, 1, 11, 0)) is False
+    assert is_sweeping_active(sw.values, datetime(2026, 12, 8, 9, 30)) is False
+
+    cit = normalize_citation_row(
+        {
+            "citation_number": "99887766",
+            "citation_issued_datetime": "2026-11-28T10:15:00.000",
+            "violation": "TRC7.2.22",
+            "violation_desc": "STR CLEAN",
+            "fine_amount": "90.00",
+            "geom": {"type": "Point", "coordinates": [-122.421, 37.761]},
+        }
+    )
+    assert cit.values["citation_number"] == "99887766"
+    assert cit.values["fine_amount"] == 90.0
+    assert cit.values["latitude"] == 37.761
+    assert cit.values["longitude"] == -122.421

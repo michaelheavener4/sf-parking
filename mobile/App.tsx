@@ -11,7 +11,9 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Location from "expo-location";
+import MapView, { Callout, Circle, Marker } from "react-native-maps";
 import { StatusBar } from "expo-status-bar";
 
 import {
@@ -21,35 +23,70 @@ import {
   fetchUserPoints,
   LeaderboardEntry,
   NearbyResponse,
+  registerUser,
   SpotPrediction,
   submitSpotReport,
   UserPoints,
 } from "./src/api";
 
 const DEFAULT_SF_COORDS = { latitude: 37.7763, longitude: -122.4243 };
-const USER_ID = "sf-mobile-driver-1";
+const STORAGE_TOKEN_KEY = "sf_parking_token";
+const STORAGE_USER_KEY = "sf_parking_user_id";
+
+type ViewMode = "map" | "list" | "leaderboard";
+
+function pinColor(prob: number | null): string {
+  if (prob == null) return "#38bdf8";
+  if (prob >= 0.7) return "#22c55e";
+  if (prob >= 0.4) return "#f59e0b";
+  return "#ef4444";
+}
 
 export default function App() {
   const [coords, setCoords] = useState(DEFAULT_SF_COORDS);
+  const [deviceCoords, setDeviceCoords] = useState(DEFAULT_SF_COORDS);
   const [radius, setRadius] = useState(250);
   const [nearby, setNearby] = useState<NearbyResponse | null>(null);
+  const [userId, setUserId] = useState<string>("sf-mobile-driver-1");
+  const [token, setToken] = useState<string | undefined>(undefined);
   const [points, setPoints] = useState<UserPoints>({
-    user_id: USER_ID,
+    user_id: "sf-mobile-driver-1",
     total_points: 0,
     report_count: 0,
     tier: "Scout",
   });
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [showBoard, setShowBoard] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>("map");
   const [loading, setLoading] = useState(false);
 
+  const ensureAccount = useCallback(async (): Promise<{ uid: string; tok?: string }> => {
+    const savedUid = await AsyncStorage.getItem(STORAGE_USER_KEY);
+    const savedTok = await AsyncStorage.getItem(STORAGE_TOKEN_KEY);
+    if (savedUid && savedTok) {
+      setUserId(savedUid);
+      setToken(savedTok);
+      return { uid: savedUid, tok: savedTok };
+    }
+    try {
+      const acct = await registerUser("SF Driver");
+      await AsyncStorage.setItem(STORAGE_USER_KEY, acct.user_id);
+      await AsyncStorage.setItem(STORAGE_TOKEN_KEY, acct.token);
+      setUserId(acct.user_id);
+      setToken(acct.token);
+      return { uid: acct.user_id, tok: acct.token };
+    } catch (_) {
+      return { uid: userId, tok: token };
+    }
+  }, [userId, token]);
+
   const loadData = useCallback(
-    async (lat: number, lon: number, rad: number) => {
+    async (lat: number, lon: number, rad: number, uidOverride?: string) => {
+      const activeUid = uidOverride ?? userId;
       setLoading(true);
       try {
         const [nb, pts] = await Promise.all([
           fetchNearbyParking(lat, lon, rad),
-          fetchUserPoints(USER_ID),
+          fetchUserPoints(activeUid),
         ]);
         setNearby(nb);
         setPoints(pts);
@@ -59,11 +96,12 @@ export default function App() {
         setLoading(false);
       }
     },
-    []
+    [userId]
   );
 
   useEffect(() => {
     (async () => {
+      const { uid } = await ensureAccount();
       const { status } = await Location.requestForegroundPermissionsAsync();
       if (status === "granted") {
         const loc = await Location.getCurrentPositionAsync({});
@@ -72,9 +110,10 @@ export default function App() {
           longitude: loc.coords.longitude,
         };
         setCoords(next);
-        loadData(next.latitude, next.longitude, radius);
+        setDeviceCoords(next);
+        loadData(next.latitude, next.longitude, radius, uid);
       } else {
-        loadData(coords.latitude, coords.longitude, radius);
+        loadData(coords.latitude, coords.longitude, radius, uid);
       }
     })();
   }, []);
@@ -84,25 +123,31 @@ export default function App() {
     spot?: SpotPrediction
   ) => {
     try {
-      const res = await submitSpotReport({
-        user_id: USER_ID,
-        latitude: spot ? spot.latitude : coords.latitude,
-        longitude: spot ? spot.longitude : coords.longitude,
-        reporter_latitude: coords.latitude,
-        reporter_longitude: coords.longitude,
-        post_id: spot?.post_id,
-        status,
-      });
+      const { uid, tok } = token ? { uid: userId, tok: token } : await ensureAccount();
+      const res = await submitSpotReport(
+        {
+          user_id: uid,
+          latitude: spot ? spot.latitude : coords.latitude,
+          longitude: spot ? spot.longitude : coords.longitude,
+          reporter_latitude: deviceCoords.latitude,
+          reporter_longitude: deviceCoords.longitude,
+          post_id: spot?.post_id,
+          status,
+        },
+        tok
+      );
       setPoints((prev) => ({
         ...prev,
         total_points: res.total_points,
         tier: res.tier,
       }));
+      const streakMsg =
+        res.streak_days && res.streak_days > 1 ? ` · 🔥 ${res.streak_days}d streak` : "";
       Alert.alert(
         "Thanks!",
-        `+${res.points_awarded} pts awarded (${res.total_points} pts · ${res.tier})`
+        `+${res.points_awarded} pts awarded (${res.total_points} pts · ${res.tier}${streakMsg})`
       );
-      loadData(coords.latitude, coords.longitude, radius);
+      loadData(coords.latitude, coords.longitude, radius, uid);
     } catch (err) {
       Alert.alert("Report Error", String(err));
     }
@@ -110,26 +155,35 @@ export default function App() {
 
   const handleConfirm = async (reportId: number) => {
     try {
-      const res = await confirmReport(reportId, USER_ID, true);
+      const { uid, tok } = token ? { uid: userId, tok: token } : await ensureAccount();
+      const res = await confirmReport(reportId, uid, true, tok);
       setPoints((prev) => ({
         ...prev,
         total_points: res.total_points,
         tier: res.tier,
       }));
       Alert.alert("Confirmed!", `+${res.points_awarded} pts earned`);
-      loadData(coords.latitude, coords.longitude, radius);
+      loadData(coords.latitude, coords.longitude, radius, uid);
     } catch (err) {
       Alert.alert("Confirm Error", String(err));
     }
   };
 
-  const toggleLeaderboard = async () => {
-    if (!showBoard) {
+  const openDirections = (lat: number, lon: number) => {
+    const url =
+      Platform.OS === "ios"
+        ? `maps://?daddr=${lat},${lon}`
+        : `https://maps.google.com/?daddr=${lat},${lon}`;
+    Linking.openURL(url);
+  };
+
+  const switchMode = async (mode: ViewMode) => {
+    setViewMode(mode);
+    if (mode === "leaderboard") {
       try {
         setLeaderboard(await fetchLeaderboard());
       } catch (_) {}
     }
-    setShowBoard((v) => !v);
   };
 
   const radiusPct =
@@ -142,7 +196,10 @@ export default function App() {
       <StatusBar style="light" />
       <View style={styles.header}>
         <Text style={styles.title}>SF Parking</Text>
-        <TouchableOpacity style={styles.badge} onPress={toggleLeaderboard}>
+        <TouchableOpacity
+          style={styles.badge}
+          onPress={() => switchMode(viewMode === "leaderboard" ? "map" : "leaderboard")}
+        >
           <Text style={styles.badgeText}>
             {points.total_points} pts · {points.tier}
           </Text>
@@ -150,10 +207,25 @@ export default function App() {
       </View>
 
       <View style={styles.hero}>
-        <Text style={styles.heroLabel}>
-          Chance of finding a spot within {radius}m
-        </Text>
-        <Text style={styles.heroProb}>{radiusPct}</Text>
+        <View style={styles.cardRow}>
+          <View>
+            <Text style={styles.heroLabel}>Open space within {radius}m</Text>
+            <Text style={styles.heroProb}>{radiusPct}</Text>
+          </View>
+          <View style={styles.modeToggle}>
+            {(["map", "list", "leaderboard"] as ViewMode[]).map((m) => (
+              <TouchableOpacity
+                key={m}
+                style={[styles.chip, viewMode === m && styles.chipActive]}
+                onPress={() => switchMode(m)}
+              >
+                <Text style={styles.chipText}>
+                  {m === "map" ? "Map" : m === "list" ? "List" : "Top"}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
         <View style={styles.radiusRow}>
           {[100, 250, 500].map((r) => (
             <TouchableOpacity
@@ -185,7 +257,57 @@ export default function App() {
         </TouchableOpacity>
       </View>
 
-      {showBoard ? (
+      {viewMode === "map" ? (
+        <View style={styles.mapWrap}>
+          <MapView
+            style={styles.map}
+            initialRegion={{
+              latitude: coords.latitude,
+              longitude: coords.longitude,
+              latitudeDelta: 0.012,
+              longitudeDelta: 0.012,
+            }}
+            onPress={(e) => {
+              const next = e.nativeEvent.coordinate;
+              setCoords(next);
+              loadData(next.latitude, next.longitude, radius);
+            }}
+          >
+            <Circle
+              center={coords}
+              radius={radius}
+              strokeColor="rgba(56, 189, 248, 0.8)"
+              fillColor="rgba(56, 189, 248, 0.12)"
+            />
+            <Marker coordinate={coords} title="Destination" pinColor="#38bdf8" />
+            {(nearby?.spots ?? []).map((spot) => {
+              const pct =
+                spot.availability_probability != null
+                  ? `${Math.round(spot.availability_probability * 100)}%`
+                  : "—";
+              return (
+                <Marker
+                  key={spot.post_id}
+                  coordinate={{ latitude: spot.latitude, longitude: spot.longitude }}
+                  pinColor={pinColor(spot.availability_probability)}
+                >
+                  <Callout onPress={() => openDirections(spot.latitude, spot.longitude)}>
+                    <View style={{ width: 180 }}>
+                      <Text style={{ fontWeight: "700" }}>{spot.street}</Text>
+                      <Text>
+                        Availability: {pct} · {spot.distance_m}m
+                      </Text>
+                      <Text style={{ color: "#0284c7", marginTop: 4 }}>
+                        Tap to Navigate →
+                      </Text>
+                    </View>
+                  </Callout>
+                </Marker>
+              );
+            })}
+          </MapView>
+        </View>
+      ) : viewMode === "leaderboard" ? (
         <FlatList
           data={leaderboard}
           keyExtractor={(item) => item.user_id}
@@ -196,8 +318,7 @@ export default function App() {
                 #{item.rank} {item.user_id}
               </Text>
               <Text style={styles.cardSub}>
-                {item.total_points} pts · {item.tier} ({item.contributions}{" "}
-                reports)
+                {item.total_points} pts · {item.tier} ({item.contributions} reports)
               </Text>
             </View>
           )}
@@ -247,18 +368,11 @@ export default function App() {
                 </View>
                 <View style={styles.cardRow}>
                   <Text style={styles.cardSub}>
-                    {item.distance_m}m · {item.meter_type ?? "Meter"} ·{" "}
-                    {item.confidence}
+                    {item.distance_m}m · {item.meter_type ?? "Meter"} · {item.confidence}
                   </Text>
                   <View style={{ flexDirection: "row", gap: 12 }}>
                     <TouchableOpacity
-                      onPress={() => {
-                        const url =
-                          Platform.OS === "ios"
-                            ? `maps://?daddr=${item.latitude},${item.longitude}`
-                            : `https://maps.google.com/?daddr=${item.latitude},${item.longitude}`;
-                        Linking.openURL(url);
-                      }}
+                      onPress={() => openDirections(item.latitude, item.longitude)}
                     >
                       <Text style={styles.linkText}>Navigate</Text>
                     </TouchableOpacity>
@@ -296,14 +410,15 @@ const styles = StyleSheet.create({
     backgroundColor: "#1e293b",
     marginHorizontal: 16,
     borderRadius: 12,
-    padding: 16,
+    padding: 14,
   },
-  heroLabel: { color: "#94a3b8", fontSize: 13 },
-  heroProb: { color: "#22c55e", fontSize: 34, fontWeight: "800", marginVertical: 4 },
+  heroLabel: { color: "#94a3b8", fontSize: 12 },
+  heroProb: { color: "#22c55e", fontSize: 30, fontWeight: "800", marginVertical: 2 },
+  modeToggle: { flexDirection: "row", gap: 6 },
   radiusRow: { flexDirection: "row", gap: 8, marginTop: 6 },
   chip: {
     backgroundColor: "#334155",
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
   },
@@ -313,12 +428,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
     paddingHorizontal: 16,
-    marginTop: 12,
+    marginTop: 10,
   },
-  reportBtn: { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: "center" },
+  reportBtn: { flex: 1, paddingVertical: 11, borderRadius: 10, alignItems: "center" },
   openBtn: { backgroundColor: "#166534" },
   takenBtn: { backgroundColor: "#991b1b" },
   reportBtnText: { color: "#f8fafc", fontWeight: "700", fontSize: 13 },
+  mapWrap: { flex: 1, marginTop: 10, overflow: "hidden" },
+  map: { flex: 1 },
   list: { padding: 16, gap: 10 },
   sectionTitle: { color: "#94a3b8", fontSize: 12, fontWeight: "700", marginBottom: 6 },
   card: { backgroundColor: "#1e293b", borderRadius: 10, padding: 12, marginBottom: 8 },

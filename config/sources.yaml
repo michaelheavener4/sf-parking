@@ -50,3 +50,22 @@ sources:
     freshness_hours: 2
     options:
       page_size: 5000
+
+  sfmta_street_sweeping:
+    provider: datasf
+    adapter: datasf_street_sweeping
+    dataset_id: yhqp-riqs
+    description: SF street sweeping schedules by blockside, weekday, and hour.
+    freshness_hours: 168
+    options:
+      page_size: 50000
+
+  sfmta_parking_citations:
+    provider: datasf
+    adapter: datasf_parking_citations
+    dataset_id: ab4h-6ztd
+    description: SFMTA parking citations for enforcement risk and ticket warnings.
+    freshness_hours: 48
+    options:
+      window_days: 7
+      page_size: 50000
