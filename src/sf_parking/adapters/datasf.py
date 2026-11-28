@@ -16,8 +16,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ..datasf import DataSFClient
+from ..datasf import (
+    METER_POLICIES_DATASET,
+    PARKING_METERS_DATASET,
+    DataSFClient,
+)
 from ..ingestion.framework import IngestionRecord, InvalidRecord
+from ..normalize import normalize_meter, normalize_policy
 
 #: DataSF exposes ``session_start_dt``/``session_end_dt`` as Socrata *floating*
 #: timestamps: wall-clock times with no offset, reported in the operating
@@ -175,3 +180,217 @@ class DataSFMeterTransactionsAdapter:
                 yield normalize_transaction(raw)
             except (ValueError, TypeError, KeyError) as exc:
                 yield InvalidRecord(error=f"{type(exc).__name__}: {exc}")
+
+
+GARAGE_AVAILABILITY_DATASET = "qahs-fevu"
+
+
+def normalize_garage_row(row: dict[str, Any]) -> IngestionRecord:
+    """Normalize one DataSF off-street garage availability row (``qahs-fevu``)."""
+    garage_id = str(row.get("garage_id") or row.get("facility_id") or row.get("id") or "").strip()
+    if not garage_id:
+        raise ValueError(f"garage row missing identifier: {row!r}")
+
+    observed_at = (
+        parse_socrata_timestamp(row.get("observed_at") or row.get("timestamp") or row.get("data_as_of"))
+        or datetime.now(UTC)
+    )
+
+    def _opt_int(key: str) -> int | None:
+        val = row.get(key)
+        return None if val in (None, "") else int(float(val))
+
+    def _opt_float(key: str) -> float | None:
+        val = row.get(key)
+        return None if val in (None, "") else float(val)
+
+    total = _opt_int("total_spaces") or _opt_int("capacity")
+    occupied = _opt_int("occupied_spaces") or _opt_int("occupied")
+    available = _opt_int("available_spaces") or _opt_int("available")
+    if available is None and total is not None and occupied is not None:
+        available = max(0, total - occupied)
+
+    return IngestionRecord(
+        key=(garage_id, observed_at.isoformat()),
+        values={
+            "garage_id": garage_id,
+            "observed_at": observed_at,
+            "garage_name": row.get("garage_name") or row.get("facility_name") or row.get("name"),
+            "address": row.get("address") or row.get("street_address"),
+            "latitude": _opt_float("latitude"),
+            "longitude": _opt_float("longitude"),
+            "total_spaces": total,
+            "occupied_spaces": occupied,
+            "available_spaces": available,
+        },
+        source_timestamp=observed_at,
+    )
+
+
+class DataSFParkingMetersAdapter:
+    """Streams normalized SFMTA parking meter inventory rows from DataSF."""
+
+    name = "parking_meters"
+    registry_key = "datasf_parking_meters"
+    target_table = "parking_meters"
+    columns = [
+        "post_id",
+        "parking_space_id",
+        "latitude",
+        "longitude",
+        "active",
+        "street_name",
+        "street_number",
+        "blockface_id",
+        "meter_type",
+        "street_id",
+        "street_centerline_id",
+        "data_as_of",
+    ]
+    conflict_columns = ["post_id"]
+
+    def __init__(self, client: DataSFClient | None = None) -> None:
+        self._client = client
+
+    def fetch(self, options: dict[str, Any]) -> Iterable[IngestionRecord | InvalidRecord]:
+        client = self._client or DataSFClient(timeout=120)
+        owned = self._client is None
+        try:
+            for raw in client.iter_rows(
+                PARKING_METERS_DATASET,
+                where=options.get("where"),
+                order=":id",
+                batch_size=int(options.get("page_size", DEFAULT_PAGE_SIZE)),
+            ):
+                try:
+                    meter = normalize_meter(raw)
+                    if not meter.post_id:
+                        raise ValueError("meter missing post_id")
+                    yield IngestionRecord(
+                        key=(meter.post_id,),
+                        values={
+                            "post_id": meter.post_id,
+                            "parking_space_id": meter.parking_space_id,
+                            "latitude": meter.latitude,
+                            "longitude": meter.longitude,
+                            "active": meter.active,
+                            "street_name": meter.street_name,
+                            "street_number": meter.street_number,
+                            "blockface_id": meter.blockface_id,
+                            "meter_type": meter.meter_type,
+                            "street_id": meter.street_id,
+                            "street_centerline_id": meter.street_centerline_id,
+                            "data_as_of": meter.data_as_of,
+                        },
+                        source_timestamp=meter.data_as_of,
+                    )
+                except (ValueError, TypeError, KeyError) as exc:
+                    yield InvalidRecord(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if owned:
+                client.close()
+
+
+class DataSFMeterPoliciesAdapter:
+    """Streams normalized SFMTA meter policy rows from DataSF."""
+
+    name = "meter_policies"
+    registry_key = "datasf_meter_policies"
+    target_table = "meter_policies"
+    columns = [
+        "post_id",
+        "parking_space_id",
+        "day_of_week",
+        "start_time",
+        "end_time",
+        "hourly_rate",
+        "time_limit_minutes",
+        "start_date",
+        "end_date",
+        "schedule_type",
+    ]
+    conflict_columns = list(columns)
+
+    def __init__(self, client: DataSFClient | None = None) -> None:
+        self._client = client
+
+    def fetch(self, options: dict[str, Any]) -> Iterable[IngestionRecord | InvalidRecord]:
+        client = self._client or DataSFClient(timeout=120)
+        owned = self._client is None
+        try:
+            for raw in client.iter_rows(
+                METER_POLICIES_DATASET,
+                where=options.get("where"),
+                order=":id",
+                batch_size=int(options.get("page_size", DEFAULT_PAGE_SIZE)),
+            ):
+                try:
+                    policy = normalize_policy(raw)
+                    yield IngestionRecord(
+                        key=(
+                            policy.post_id,
+                            policy.parking_space_id,
+                            policy.day_of_week,
+                            policy.start_time.isoformat(),
+                            policy.end_time.isoformat(),
+                        ),
+                        values={
+                            "post_id": policy.post_id,
+                            "parking_space_id": policy.parking_space_id,
+                            "day_of_week": policy.day_of_week,
+                            "start_time": policy.start_time.isoformat(),
+                            "end_time": policy.end_time.isoformat(),
+                            "hourly_rate": policy.hourly_rate,
+                            "time_limit_minutes": policy.time_limit_minutes,
+                            "start_date": policy.start_date.isoformat() if policy.start_date else None,
+                            "end_date": policy.end_date.isoformat() if policy.end_date else None,
+                            "schedule_type": policy.schedule_type,
+                        },
+                        source_timestamp=None,
+                    )
+                except (ValueError, TypeError, KeyError) as exc:
+                    yield InvalidRecord(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if owned:
+                client.close()
+
+
+class DataSFGarageAvailabilityAdapter:
+    """Streams off-street SF garage availability from DataSF (``qahs-fevu``)."""
+
+    name = "sfmta_garage_availability"
+    registry_key = "datasf_garage_availability"
+    target_table = "garage_availability"
+    columns = [
+        "garage_id",
+        "observed_at",
+        "garage_name",
+        "address",
+        "latitude",
+        "longitude",
+        "total_spaces",
+        "occupied_spaces",
+        "available_spaces",
+    ]
+    conflict_columns = ["garage_id", "observed_at"]
+
+    def __init__(self, client: DataSFClient | None = None) -> None:
+        self._client = client
+
+    def fetch(self, options: dict[str, Any]) -> Iterable[IngestionRecord | InvalidRecord]:
+        client = self._client or DataSFClient(timeout=120)
+        owned = self._client is None
+        try:
+            for raw in client.iter_rows(
+                GARAGE_AVAILABILITY_DATASET,
+                where=options.get("where"),
+                order=":id",
+                batch_size=int(options.get("page_size", 5_000)),
+            ):
+                try:
+                    yield normalize_garage_row(raw)
+                except (ValueError, TypeError, KeyError) as exc:
+                    yield InvalidRecord(error=f"{type(exc).__name__}: {exc}")
+        finally:
+            if owned:
+                client.close()

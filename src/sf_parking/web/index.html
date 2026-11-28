@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SF Parking Intelligence</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --card: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --good: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #sidebar {
+      width: 380px;
+      max-width: 100vw;
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #334155;
+      z-index: 1000;
+    }
+    header {
+      padding: 16px;
+      border-bottom: 1px solid #334155;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    header h1 { font-size: 1.1rem; margin: 0; }
+    .points-badge {
+      background: #0ea5e9;
+      color: #082f49;
+      font-weight: 700;
+      font-size: 0.8rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .controls {
+      padding: 12px 16px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      border-bottom: 1px solid #334155;
+    }
+    .controls label {
+      font-size: 0.72rem;
+      color: var(--muted);
+      display: block;
+      margin-bottom: 3px;
+    }
+    .controls input, .controls select {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #475569;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.85rem;
+    }
+    .presets {
+      padding: 8px 16px;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid #334155;
+    }
+    .presets button, .report-bar button {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid #475569;
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .presets button:hover, .report-bar button:hover {
+      border-color: var(--accent);
+    }
+    .report-bar {
+      padding: 10px 16px;
+      background: #172554;
+      border-bottom: 1px solid #1e3a8a;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .report-bar span { font-size: 0.78rem; color: #bfdbfe; }
+    .report-actions { display: flex; gap: 6px; }
+    .btn-open { background: #166534 !important; border-color: #22c55e !important; }
+    .btn-taken { background: #991b1b !important; border-color: #ef4444 !important; }
+    .summary {
+      padding: 12px 16px;
+      border-bottom: 1px solid #334155;
+      font-size: 0.85rem;
+    }
+    .prob-big {
+      font-size: 1.4rem;
+      font-weight: 700;
+      color: var(--good);
+    }
+    #results {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .spot-card {
+      background: var(--card);
+      border-radius: 8px;
+      padding: 10px 12px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .spot-card:hover { border-color: var(--accent); }
+    .spot-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+    .spot-meta {
+      margin-top: 4px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+    #map { flex: 1; height: 100%; }
+    @media (max-width: 768px) {
+      body { flex-direction: column-reverse; }
+      #sidebar { width: 100%; height: 55vh; border-right: none; border-top: 1px solid #334155; }
+      #map { height: 45vh; }
+    }
+  </style>
+</head>
+<body>
+  <aside id="sidebar">
+    <header>
+      <h1>SF Parking Intelligence</h1>
+      <span id="pointsBadge" class="points-badge">0 pts · Scout</span>
+    </header>
+    <div class="controls">
+      <div>
+        <label for="dateInput">Arrival Date (SF)</label>
+        <input id="dateInput" type="date" />
+      </div>
+      <div>
+        <label for="hourInput">Arrival Hour</label>
+        <select id="hourInput"></select>
+      </div>
+      <div>
+        <label for="radiusInput">Walk Radius (m)</label>
+        <select id="radiusInput">
+          <option value="100">100 m</option>
+          <option value="250" selected>250 m</option>
+          <option value="500">500 m</option>
+          <option value="1000">1000 m</option>
+        </select>
+      </div>
+      <div>
+        <label for="userInput">Contributor ID</label>
+        <input id="userInput" type="text" value="sf-driver-1" />
+      </div>
+    </div>
+    <div class="presets">
+      <button onclick="selectPoint(37.7599, -122.4148)">Mission</button>
+      <button onclick="selectPoint(37.7946, -122.3999)">FiDi</button>
+      <button onclick="selectPoint(37.8005, -122.4091)">North Beach</button>
+      <button onclick="selectPoint(37.7763, -122.4243)">Hayes Valley</button>
+      <button onclick="selectPoint(37.7849, -122.4094)">Union Sq</button>
+    </div>
+    <div class="report-bar">
+      <span>Report pin (+10 pts):</span>
+      <div class="report-actions">
+        <button class="btn-open" onclick="reportHere('open')">Open</button>
+        <button class="btn-taken" onclick="reportHere('taken')">Taken</button>
+      </div>
+    </div>
+    <div id="summary" class="summary">Click anywhere on the map to predict parking.</div>
+    <div id="results"></div>
+  </aside>
+  <main id="map"></main>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+    crossorigin=""
+  ></script>
+  <script>
+    const map = L.map("map").setView([37.7749, -122.4194], 14);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(map);
+
+    let currentLat = 37.7763;
+    let currentLon = -122.4243;
+    let pinMarker = null;
+    let radiusCircle = null;
+    const spotLayer = L.layerGroup().addTo(map);
+
+    // Initialize SF local date/hour defaults.
+    const now = new Date();
+    document.getElementById("dateInput").value = now.toISOString().slice(0, 10);
+    const hourSel = document.getElementById("hourInput");
+    for (let h = 0; h < 24; h++) {
+      const opt = document.createElement("option");
+      opt.value = h;
+      opt.textContent = `${String(h).padStart(2, "0")}:00`;
+      if (h === now.getHours()) opt.selected = true;
+      hourSel.appendChild(opt);
+    }
+
+    function probColor(p) {
+      if (p === null || p === undefined) return "#38bdf8";
+      if (p >= 0.7) return "#22c55e";
+      if (p >= 0.4) return "#f59e0b";
+      return "#ef4444";
+    }
+
+    async function refreshPoints() {
+      const userId = document.getElementById("userInput").value.trim() || "sf-driver-1";
+      try {
+        const res = await fetch(`/api/users/${encodeURIComponent(userId)}/points`);
+        if (res.ok) {
+          const data = await res.json();
+          document.getElementById("pointsBadge").textContent =
+            `${data.total_points} pts · ${data.tier}`;
+        }
+      } catch (_) {}
+    }
+
+    async function selectPoint(lat, lon) {
+      currentLat = lat;
+      currentLon = lon;
+      const radius = Number(document.getElementById("radiusInput").value);
+      const date = document.getElementById("dateInput").value;
+      const hour = document.getElementById("hourInput").value;
+
+      if (pinMarker) map.removeLayer(pinMarker);
+      if (radiusCircle) map.removeLayer(radiusCircle);
+      pinMarker = L.marker([lat, lon]).addTo(map);
+      radiusCircle = L.circle([lat, lon], {
+        radius,
+        color: "#38bdf8",
+        fillOpacity: 0.08,
+      }).addTo(map);
+      map.panTo([lat, lon]);
+
+      document.getElementById("summary").textContent = "Loading predictions...";
+      const url = `/api/parking/nearby?lat=${lat}&lon=${lon}&radius=${radius}&date=${date}&hour=${hour}&limit=25`;
+      try {
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!res.ok) {
+          document.getElementById("summary").textContent = `Error: ${data.error || res.status}`;
+          return;
+        }
+        renderResults(data);
+      } catch (err) {
+        document.getElementById("summary").textContent = `Network error: ${err}`;
+      }
+    }
+
+    function renderResults(data) {
+      spotLayer.clearLayers();
+      const summary = document.getElementById("summary");
+      const results = document.getElementById("results");
+      results.innerHTML = "";
+
+      if (data.mode === "forecast" && data.radius_success_probability !== null) {
+        const pct = (data.radius_success_probability * 100).toFixed(1);
+        summary.innerHTML =
+          `<div>Chance of open space within ${data.query.radius_m}m:</div>` +
+          `<div class="prob-big">${pct}%</div>` +
+          `<div style="color:#94a3b8;font-size:0.75rem;">${data.spots.length} meters · ${data.community_reports.length} live reports</div>`;
+      } else {
+        summary.innerHTML =
+          `<div><strong>Inventory mode</strong> (no forecast loaded for this hour)</div>` +
+          `<div style="color:#94a3b8;font-size:0.75rem;">${data.spots.length} nearby meters · ${data.community_reports.length} live reports</div>`;
+      }
+
+      data.spots.forEach((spot) => {
+        const color = probColor(spot.availability_probability);
+        const pctLabel =
+          spot.availability_probability !== null
+            ? `${(spot.availability_probability * 100).toFixed(0)}%`
+            : "—";
+
+        const circle = L.circleMarker([spot.latitude, spot.longitude], {
+          radius: 7,
+          color,
+          fillColor: color,
+          fillOpacity: 0.85,
+        }).addTo(spotLayer);
+        circle.bindPopup(
+          `<strong>${spot.street}</strong><br/>` +
+          `Availability: ${pctLabel} (${spot.confidence})<br/>` +
+          `Distance: ${spot.distance_m}m · Post ${spot.post_id}<br/>` +
+          `<button onclick="reportMeter('${spot.post_id}', ${spot.latitude}, ${spot.longitude}, 'open')">Report Open (+15 pts)</button> ` +
+          `<button onclick="reportMeter('${spot.post_id}', ${spot.latitude}, ${spot.longitude}, 'taken')">Taken (+15 pts)</button>`
+        );
+
+        const card = document.createElement("div");
+        card.className = "spot-card";
+        card.innerHTML =
+          `<div class="spot-top"><span>${spot.street}</span><span style="color:${color}">${pctLabel}</span></div>` +
+          `<div class="spot-meta"><span>${spot.distance_m}m · ${spot.meter_type || "Meter"}</span><span>${spot.confidence}</span></div>`;
+        card.onclick = () => {
+          map.setView([spot.latitude, spot.longitude], 17);
+          circle.openPopup();
+        };
+        results.appendChild(card);
+      });
+    }
+
+    async function submitReport(payload) {
+      const res = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        document.getElementById("pointsBadge").textContent =
+          `${data.total_points} pts · ${data.tier}`;
+        selectPoint(currentLat, currentLon);
+      } else {
+        alert(`Report failed: ${data.error || res.status}`);
+      }
+    }
+
+    function reportHere(status) {
+      const userId = document.getElementById("userInput").value.trim() || "sf-driver-1";
+      submitReport({ user_id: userId, latitude: currentLat, longitude: currentLon, status });
+    }
+
+    window.reportMeter = function (postId, lat, lon, status) {
+      const userId = document.getElementById("userInput").value.trim() || "sf-driver-1";
+      submitReport({ user_id: userId, post_id: postId, latitude: lat, longitude: lon, status });
+    };
+
+    map.on("click", (e) => selectPoint(e.latlng.lat, e.latlng.lng));
+    ["dateInput", "hourInput", "radiusInput"].forEach((id) =>
+      document.getElementById(id).addEventListener("change", () => selectPoint(currentLat, currentLon))
+    );
+    document.getElementById("userInput").addEventListener("change", refreshPoints);
+
+    refreshPoints();
+    selectPoint(currentLat, currentLon);
+  </script>
+</body>
+</html>

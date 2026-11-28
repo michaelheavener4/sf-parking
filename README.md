@@ -55,10 +55,14 @@ docker compose up -d
 # 2. Download + normalize current SFMTA data into data/raw/
 python3 scripts/ingest_datasf.py
 
-# 3. Create schema and load data/raw/*.jsonl into PostGIS
+# 3. Create schema + apply all migrations and load data/raw/*.jsonl into PostGIS
+python3 scripts/bootstrap_db.py
 python3 scripts/load_database.py
 
-# 4. Run the test suite
+# 4. Start the Prediction API + interactive Map Web UI on http://127.0.0.1:8000
+python3 scripts/serve_api.py
+
+# 5. Run the test suite
 python3 -m pytest
 ```
 

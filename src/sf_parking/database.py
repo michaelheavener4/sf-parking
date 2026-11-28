@@ -67,6 +67,37 @@ def apply_schema(conn: pg8000.native.Connection, schema_path: Path) -> None:
         conn.run(schema_path.read_text(encoding="utf-8"))
 
 
+def apply_migrations(
+    conn: pg8000.native.Connection,
+    migrations_dir: Path,
+) -> list[str]:
+    """Apply all ``*.sql`` files in *migrations_dir* in sorted filename order.
+
+    Every migration in ``db/migrations/`` is written to be idempotent
+    (``IF NOT EXISTS``), so re-running bootstrap on an existing database is
+    safe. Returns the list of applied migration filenames.
+    """
+    if not migrations_dir.exists():
+        return []
+    applied: list[str] = []
+    for path in sorted(migrations_dir.glob("*.sql")):
+        with transaction(conn):
+            conn.run(path.read_text(encoding="utf-8"))
+        applied.append(path.name)
+    return applied
+
+
+def bootstrap_database(
+    conn: pg8000.native.Connection,
+    *,
+    schema_path: Path = Path("db/schema.sql"),
+    migrations_dir: Path = Path("db/migrations"),
+) -> list[str]:
+    """Apply the base schema followed by all SQL migrations."""
+    apply_schema(conn, schema_path)
+    return apply_migrations(conn, migrations_dir)
+
+
 def _rows(path: Path) -> Iterator[dict[str, Any]]:
     with path.open(encoding="utf-8") as handle:
         for line in handle:

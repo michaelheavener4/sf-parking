@@ -101,28 +101,41 @@ Foundation for treating sf-parking as a general SF urban data platform:
       evaluation, leakage tests, and breakdown metrics
       (sf_parking.backtest, docs/BACKTESTING.md).
 - [ ] Curb-segment geometry source; space-level coordinates (no dataset yet).
-- [ ] Migrate legacy JSONL snapshot loads onto the framework.
+- [x] Migrate legacy JSONL snapshot loads (`parking_meters`, `meter_policies`) onto the generic ingestion framework (`DataSFParkingMetersAdapter`, `DataSFMeterPoliciesAdapter`) with unified DB bootstrap (`scripts/bootstrap_db.py`).
 - [ ] Policy-aware availability (blocked: DataSF emptied qq7v-hds4 on
       2026-08-24; awaiting republish or replacement dataset).
 
-## V0.4: More sources (planned)
+## V0.4: More sources & ML model promotion (in progress)
 
-Adapters to add without touching core loading code:
+Adapters and accuracy upgrades without touching core loading code:
 
-1. Parking citations
-2. Street sweeping schedules
-3. Temporary closures / events
-4. Managed off-street facilities
-5. Current garage availability (`qahs-fevu`)
+- [x] Off-street garage availability adapter (`qahs-fevu` → `garage_availability`, `DataSFGarageAvailabilityAdapter`).
+- [ ] Parking citations, street sweeping schedules, and temporary closures / events.
+- [ ] Run spatial, state-change, and event-driven tournaments on live production Postgres data and promote the calibrated winner into `scripts/run_hourly_forecast.py` once it clears the promotion gates in `docs/ML_SYSTEM.md`.
 
-Migrate meters/policies JSONL snapshot loads onto the framework.
+## V0.5: User-facing Prediction API + Map Web UI (shipped foundation)
 
-## V0.5: API + UI
+- [x] HTTP JSON API (`sf_parking.api`, `scripts/serve_api.py`):
+  - `GET /api/health` — DB status & latest forecast slot
+  - `GET /api/forecasts/slots` — available forecast timestamps
+  - `GET /api/parking/nearby` — calibrated ML predictions + radius success probability + graceful inventory-only fallback
+- [x] Mobile-responsive interactive Map Web UI (`src/sf_parking/web/index.html`) served at `/`: click anywhere in SF, choose arrival time and walk radius, inspect ranked spots and probability heat markers.
+- [ ] Production deployment (managed Postgres/PostGIS, HTTPS reverse proxy, scheduled hourly forecast job, rate limiting).
 
-Nearby-parking API combining inventory, live policy state and observed
-demand; map/web client.
+## V0.6: Crowdsourced Spot Reporting & Points Engine (GasBuddy loop — foundation shipped)
 
-## V0.6: Prediction (ML)
+Turn drivers into a live ground-truth sensor network that both rewards contributors and sharpens predictions:
 
-Occupancy/demand estimation from accumulated transaction history.
-Explicitly **not** before real observation data exists (no synthetic data).
+- [x] PostGIS schema (`db/migrations/2026-11-28_crowdsource_reports.sql`): `spot_reports` (30-minute TTL, PostGIS point) and `user_points_ledger`.
+- [x] REST API (`POST /api/reports`, `GET /api/reports/nearby`, `GET /api/users/{id}/points`) with points (+10 base, +5 meter-tagged bonus) and contributor tiers (`Scout`, `Spotter`, `Navigator`, `SF Legend`).
+- [x] Real-time blending (`blend_report_probability`): fresh reports pull nearby meter availability predictions with exponential recency decay.
+- [x] Web reporting controls in the Map UI (report Open/Taken from pin or meter popup).
+- [ ] Anti-abuse & verification: authenticated user accounts, GPS proximity validation, peer-confirmation bonuses, and feeding verified reports back into ML retraining labels.
+
+## V1.0: Native Mobile App (planned)
+
+Mobile client (React Native / Expo or native iOS/Android) consuming the existing REST API:
+
+- [ ] Live GPS-centered map with one-tap "I'm leaving / Spot open" and "Spot taken" reporting.
+- [ ] Gamification: streaks, neighborhood leaderboards, badges, and reward redemptions.
+- [ ] Arrival-time parking alerts and turn-by-turn handoff to Apple/Google Maps.

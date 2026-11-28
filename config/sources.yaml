@@ -10,7 +10,6 @@
 version: 1
 
 sources:
-  # ---- Served by the generic adapter framework -----------------------------
   sfmta_meter_transactions:
     provider: datasf
     adapter: datasf_meter_transactions
@@ -25,22 +24,29 @@ sources:
       window_days: 7           # default incremental window when not given
       page_size: 50000
 
-  # ---- Snapshot datasets still loaded via the legacy JSONL path ------------
-  # scripts/ingest_datasf.py + scripts/load_database.py. Declared here so the
-  # registry describes every source; migrating them onto the generic adapter
-  # framework is roadmap work, tracked in GitHub issue #1.
   parking_meters:
     provider: datasf
-    adapter: legacy_snapshot_jsonl
+    adapter: datasf_parking_meters
     dataset_id: 8vzz-qzz9
     description: SFMTA parking meter inventory (locations, active flag).
     freshness_hours: 168
-    options: {}
+    options:
+      page_size: 50000
 
   meter_policies:
     provider: datasf
-    adapter: legacy_snapshot_jsonl
+    adapter: datasf_meter_policies
     dataset_id: qq7v-hds4
     description: SFMTA meter operating schedules and hourly rates.
     freshness_hours: 168
-    options: {}
+    options:
+      page_size: 50000
+
+  sfmta_garage_availability:
+    provider: datasf
+    adapter: datasf_garage_availability
+    dataset_id: qahs-fevu
+    description: SFMTA off-street parking garage occupancy and availability.
+    freshness_hours: 2
+    options:
+      page_size: 5000
