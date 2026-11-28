@@ -12,8 +12,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--database-url", default=None)
+    parser.add_argument(
+        "--require-auth",
+        action="store_true",
+        help="Require Authorization: Bearer <token> for write endpoints",
+    )
     args = parser.parse_args(argv)
-    run_server(host=args.host, port=args.port, database_url=args.database_url)
+    run_server(
+        host=args.host,
+        port=args.port,
+        database_url=args.database_url,
+        require_auth=args.require_auth,
+    )
     return 0
 
 

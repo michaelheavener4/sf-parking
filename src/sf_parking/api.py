@@ -20,6 +20,12 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 from zoneinfo import ZoneInfo
 
+from .auth import (
+    authenticate_token,
+    compute_next_streak,
+    parse_bearer_token,
+    register_user,
+)
 from .calibration import load_calibrator
 from .database import connect, transaction
 from .decision import ParkingCandidate, radius_probability, rank_candidates
@@ -563,6 +569,50 @@ def submit_spot_report(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
             points=awarded,
             reason=reason,
         )
+
+        # Update daily streak if user has an account and award consecutive-day bonus.
+        streak_days = 0
+        streak_bonus = 0
+        try:
+            acct_rows = conn.run(
+                """
+                SELECT streak_days, last_report_date
+                FROM user_accounts
+                WHERE user_id = :user_id
+                LIMIT 1
+                """,
+                user_id=payload["user_id"],
+            )
+            if acct_rows:
+                today_sf = datetime.now(SF_TZ).date()
+                streak_days, streak_bonus = compute_next_streak(
+                    current_streak=int(acct_rows[0][0]),
+                    last_report_date=acct_rows[0][1],
+                    today=today_sf,
+                )
+                conn.run(
+                    """
+                    UPDATE user_accounts
+                    SET streak_days = :streak, last_report_date = :today
+                    WHERE user_id = :user_id
+                    """,
+                    streak=streak_days,
+                    today=today_sf,
+                    user_id=payload["user_id"],
+                )
+                if streak_bonus > 0:
+                    conn.run(
+                        """
+                        INSERT INTO user_points_ledger (user_id, report_id, points, reason)
+                        VALUES (:user_id, :report_id, :points, 'daily_streak_bonus')
+                        """,
+                        user_id=payload["user_id"],
+                        report_id=report_id,
+                        points=streak_bonus,
+                    )
+        except Exception:
+            pass
+
         total_points = int(
             conn.run(
                 "SELECT COALESCE(SUM(points), 0) FROM user_points_ledger WHERE user_id = :user_id",
@@ -574,7 +624,9 @@ def submit_spot_report(conn: Any, payload: dict[str, Any]) -> dict[str, Any]:
         "report_id": report_id,
         "status": payload["status"],
         "gps_verified": bool(payload.get("gps_verified", False)),
-        "points_awarded": awarded,
+        "points_awarded": awarded + streak_bonus,
+        "streak_days": streak_days,
+        "streak_bonus": streak_bonus,
         "total_points": total_points,
         "tier": tier_for_points(total_points),
     }
@@ -705,7 +757,11 @@ def query_user_points(conn: Any, user_id: str) -> dict[str, Any]:
     }
 
 
-def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandler]:
+def _make_handler(
+    database_url: str | None = None,
+    *,
+    require_auth: bool = False,
+) -> type[BaseHTTPRequestHandler]:
     class ParkingAPIHandler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, body: dict[str, Any]) -> None:
             raw = json.dumps(body, default=str).encode("utf-8")
@@ -714,7 +770,7 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.end_headers()
             self.wfile.write(raw)
 
@@ -729,8 +785,19 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
             self.end_headers()
+
+        def _resolve_user(self, conn: Any, fallback_user_id: str | None) -> str | None:
+            token = parse_bearer_token(self.headers.get("Authorization"))
+            if token:
+                acct = authenticate_token(conn, token)
+                if acct is None:
+                    raise APIValidationError("invalid bearer token")
+                return acct["user_id"]
+            if require_auth:
+                raise APIValidationError("Authorization: Bearer <token> is required")
+            return fallback_user_id
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -831,6 +898,34 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
                     conn.close()
                 return
 
+            if path == "/api/auth/me":
+                token = parse_bearer_token(self.headers.get("Authorization"))
+                if not token:
+                    self._send_json(
+                        HTTPStatus.UNAUTHORIZED,
+                        {"error": "Authorization: Bearer <token> required"},
+                    )
+                    return
+                conn = connect(database_url)
+                try:
+                    acct = authenticate_token(conn, token)
+                    if acct is None:
+                        self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "invalid token"})
+                        return
+                    pts = query_user_points(conn, acct["user_id"])
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            **acct,
+                            "total_points": pts["total_points"],
+                            "report_count": pts["report_count"],
+                            "tier": pts["tier"],
+                        },
+                    )
+                finally:
+                    conn.close()
+                return
+
             if path == "/api/leaderboard":
                 raw_limit = (params.get("limit") or ["20"])[0]
                 try:
@@ -866,6 +961,32 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
             parsed = urlparse(self.path)
             path = parsed.path
 
+            if path == "/api/auth/register":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length <= 0 or length > 4_096:
+                        raise APIValidationError("invalid request body size")
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if not isinstance(body, dict):
+                        raise APIValidationError("JSON body must be an object")
+                    display_name = str(body.get("display_name") or "").strip()
+                    email = body.get("email")
+                    if not display_name:
+                        raise APIValidationError("display_name is required")
+                except (ValueError, APIValidationError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+
+                conn = connect(database_url)
+                try:
+                    created = register_user(conn, display_name=display_name, email=email)
+                    self._send_json(HTTPStatus.CREATED, created)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                finally:
+                    conn.close()
+                return
+
             if path.startswith("/api/reports/") and path.endswith("/confirm"):
                 raw_id = path[len("/api/reports/") : -len("/confirm")].strip("/")
                 try:
@@ -876,7 +997,7 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
                     body = json.loads(self.rfile.read(length).decode("utf-8"))
                     if not isinstance(body, dict):
                         raise APIValidationError("JSON body must be an object")
-                    user_id = str(body.get("user_id") or "").strip()
+                    fallback_uid = str(body.get("user_id") or "").strip()
                     agrees = bool(body.get("agrees", True))
                 except (ValueError, APIValidationError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -884,8 +1005,9 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
 
                 conn = connect(database_url)
                 try:
+                    uid = self._resolve_user(conn, fallback_uid)
                     result = confirm_spot_report(
-                        conn, report_id=report_id, user_id=user_id, agrees=agrees
+                        conn, report_id=report_id, user_id=uid or "", agrees=agrees
                     )
                     self._send_json(HTTPStatus.OK, result)
                 except APIValidationError as exc:
@@ -903,13 +1025,20 @@ def _make_handler(database_url: str | None = None) -> type[BaseHTTPRequestHandle
                 if length <= 0 or length > 16_384:
                     raise APIValidationError("invalid request body size")
                 raw = self.rfile.read(length)
-                payload = validate_report_payload(json.loads(raw.decode("utf-8")))
-            except (ValueError, APIValidationError) as exc:
+                raw_body = json.loads(raw.decode("utf-8"))
+            except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
             conn = connect(database_url)
             try:
+                if isinstance(raw_body, dict):
+                    resolved_uid = self._resolve_user(
+                        conn, str(raw_body.get("user_id") or "").strip() or None
+                    )
+                    if resolved_uid:
+                        raw_body["user_id"] = resolved_uid
+                payload = validate_report_payload(raw_body)
                 result = submit_spot_report(conn, payload)
                 self._send_json(HTTPStatus.CREATED, result)
             except APIValidationError as exc:
@@ -925,9 +1054,12 @@ def run_server(
     host: str = "127.0.0.1",
     port: int = 8000,
     database_url: str | None = None,
+    require_auth: bool = False,
 ) -> None:
     """Start the threaded HTTP server for the API and Map Web UI."""
-    server = ThreadingHTTPServer((host, port), _make_handler(database_url))
+    server = ThreadingHTTPServer(
+        (host, port), _make_handler(database_url, require_auth=require_auth)
+    )
     print(f"SF Parking API + Map UI listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()

@@ -3,6 +3,8 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Linking,
+  Platform,
   SafeAreaView,
   StyleSheet,
   Text,
@@ -248,9 +250,22 @@ export default function App() {
                     {item.distance_m}m · {item.meter_type ?? "Meter"} ·{" "}
                     {item.confidence}
                   </Text>
-                  <TouchableOpacity onPress={() => handleReport("open", item)}>
-                    <Text style={styles.linkText}>Report +15 pts</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: "row", gap: 12 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        const url =
+                          Platform.OS === "ios"
+                            ? `maps://?daddr=${item.latitude},${item.longitude}`
+                            : `https://maps.google.com/?daddr=${item.latitude},${item.longitude}`;
+                        Linking.openURL(url);
+                      }}
+                    >
+                      <Text style={styles.linkText}>Navigate</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => handleReport("open", item)}>
+                      <Text style={styles.linkText}>Report +15 pts</Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               </View>
             );

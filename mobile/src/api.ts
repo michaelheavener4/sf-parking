@@ -77,6 +77,29 @@ export async function fetchUserPoints(
   return res.json();
 }
 
+export interface AuthAccount {
+  user_id: string;
+  display_name: string;
+  token: string;
+  streak_days: number;
+}
+
+export async function registerUser(
+  displayName: string,
+  apiBase = DEFAULT_API_BASE
+): Promise<AuthAccount> {
+  const res = await fetch(`${apiBase}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ display_name: displayName }),
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    throw new Error(body.error ?? `Register error (${res.status})`);
+  }
+  return body;
+}
+
 export async function submitSpotReport(
   payload: {
     user_id: string;
@@ -88,11 +111,20 @@ export async function submitSpotReport(
     status: "open" | "taken" | "blocked" | "sweeping";
     notes?: string;
   },
+  token?: string,
   apiBase = DEFAULT_API_BASE
-): Promise<{ report_id: number; points_awarded: number; total_points: number; tier: string }> {
+): Promise<{
+  report_id: number;
+  points_awarded: number;
+  streak_days?: number;
+  total_points: number;
+  tier: string;
+}> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
   const res = await fetch(`${apiBase}/api/reports`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(payload),
   });
   const body = await res.json();
@@ -106,11 +138,14 @@ export async function confirmReport(
   reportId: number,
   userId: string,
   agrees = true,
+  token?: string,
   apiBase = DEFAULT_API_BASE
 ): Promise<{ points_awarded: number; total_points: number; tier: string }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
   const res = await fetch(`${apiBase}/api/reports/${reportId}/confirm`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ user_id: userId, agrees }),
   });
   const body = await res.json();

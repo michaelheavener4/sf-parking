@@ -193,3 +193,35 @@ def test_promote_model_evaluates_tournament_gates() -> None:
 
     assert status_to_availability_label("open") == 1.0
     assert status_to_availability_label("taken") == 0.0
+
+
+def test_auth_tokens_and_daily_streaks() -> None:
+    from datetime import date
+
+    from sf_parking.auth import (
+        STREAK_BONUS_POINTS,
+        compute_next_streak,
+        generate_token,
+        hash_token,
+        parse_bearer_token,
+    )
+
+    tok = generate_token()
+    assert tok.startswith("sfp_")
+    assert len(hash_token(tok)) == 64
+    assert hash_token(tok) != tok
+
+    assert parse_bearer_token(f"Bearer {tok}") == tok
+    assert parse_bearer_token(f"bearer {tok}") == tok
+    assert parse_bearer_token("Basic abc") is None
+    assert parse_bearer_token(None) is None
+
+    today = date(2026, 11, 28)
+    assert compute_next_streak(current_streak=0, last_report_date=None, today=today) == (1, 0)
+    assert compute_next_streak(current_streak=2, last_report_date=today, today=today) == (2, 0)
+    assert compute_next_streak(
+        current_streak=2, last_report_date=date(2026, 11, 27), today=today
+    ) == (3, STREAK_BONUS_POINTS)
+    assert compute_next_streak(
+        current_streak=5, last_report_date=date(2026, 11, 20), today=today
+    ) == (1, 0)
