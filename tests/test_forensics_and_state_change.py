@@ -39,3 +39,64 @@ def test_binary_metrics_counts_events():
     assert result["tn"] == 2
     assert result["precision"] == 1.0
     assert result["recall"] == 1.0
+
+
+def test_lightgbm_fit_scripts_use_eval_set(monkeypatch):
+    """Ensure training scripts pass eval_set=[(X_val, y_val)], not invalid eval_X/eval_y."""
+    import sys
+    import types
+    import pandas as pd
+
+    from scripts.benchmark_paid_state_lgbm import FEATURES as BASE_FEATURES
+    from scripts.benchmark_paid_state_lgbm import train_model as bench_train_model
+    from scripts.benchmark_paid_state_lgbm_chunked import (
+        train_model as chunked_train_model,
+    )
+    from scripts.train_event_driven import fit_models as event_fit_models
+    from scripts.train_state_change import fit as state_change_fit
+    from sf_parking.ml_features import FEATURES_SPATIAL
+
+    calls = []
+
+    class _FakeEstimator:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def fit(self, X, y, *, eval_set=None, callbacks=None):
+            assert eval_set is not None and len(eval_set) == 1
+            x_val, y_val = eval_set[0]
+            assert len(x_val) == len(y_val) > 0
+            calls.append((type(self).__name__, len(X), len(x_val)))
+            return self
+
+    class _FakeRegressor(_FakeEstimator):
+        pass
+
+    class _FakeClassifier(_FakeEstimator):
+        pass
+
+    fake_lgb = types.ModuleType("lightgbm")
+    fake_lgb.LGBMRegressor = _FakeRegressor
+    fake_lgb.LGBMClassifier = _FakeClassifier
+    fake_lgb.early_stopping = lambda stopping_rounds, verbose=False: (
+        "early_stopping",
+        stopping_rounds,
+        verbose,
+    )
+    monkeypatch.setitem(sys.modules, "lightgbm", fake_lgb)
+
+    base_df = pd.DataFrame(
+        {col: [0.5, 0.6, 0.7] for col in BASE_FEATURES} | {"target": [0.4, 0.5, 0.8]}
+    )
+    bench_train_model(base_df, base_df)
+    chunked_train_model(base_df, base_df)
+
+    spatial_df = pd.DataFrame(
+        {col: [0.5, 0.6, 0.7, 0.8] for col in FEATURES_SPATIAL}
+        | {"delta": [-0.25, 0.0, 0.20, -0.15]}
+    )
+    state_change_fit(spatial_df, spatial_df)
+    event_fit_models(spatial_df, spatial_df, threshold=0.10)
+
+    # 1 (bench) + 1 (chunked) + 1 (state_change) + 3 (event, direction, magnitude)
+    assert len(calls) == 6

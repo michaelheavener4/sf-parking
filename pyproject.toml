@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "sf-parking"
 version = "0.1.0"
@@ -6,7 +10,6 @@ requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27,<1",
     "pg8000>=1.31,<2",
-    "pydantic-settings>=2.0,<3",
     "pyyaml>=6,<7",
 ]
 
@@ -20,6 +23,12 @@ ml = [
     "numpy>=1.26,<3",
     "pandas>=2.2,<3",
 ]
+gnn = [
+    "torch>=2.6,<3",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -27,5 +36,4 @@ pythonpath = [".", "src"]
 
 [tool.ruff]
 line-length = 100
-
 target-version = "py311"

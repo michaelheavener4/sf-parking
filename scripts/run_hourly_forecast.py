@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -25,6 +26,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO_ROOT / "scripts"
 DEFAULT_MAX_AGE_MINUTES = 90
+
+
+def _subprocess_env() -> dict[str, str]:
+    """Build subprocess env preserving caller settings (e.g. DATABASE_URL, PATH)."""
+    env = os.environ.copy()
+    src_path = str(REPO_ROOT / "src")
+    existing = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{src_path}{os.pathsep}{existing}" if existing else src_path
+    return env
 
 
 # ── pipeline run logging ─────────────────────────────────────────────────
@@ -75,11 +85,7 @@ def _run_ingestion(dry_run: bool) -> tuple[bool, str]:
             text=True,
             cwd=str(REPO_ROOT),
             timeout=600,
-            env={
-                "PYTHONPATH": str(REPO_ROOT / "src"),
-                "PATH": "/usr/bin:/bin",
-                "HOME": "/tmp",
-            },
+            env=_subprocess_env(),
         )
         if result.returncode != 0:
             return False, f"ingestion exited {result.returncode}: {result.stderr[:500]}"
@@ -108,11 +114,7 @@ def _run_build_hourly_state(dry_run: bool, target_date: str) -> tuple[bool, str,
             text=True,
             cwd=str(REPO_ROOT),
             timeout=300,
-            env={
-                "PYTHONPATH": str(REPO_ROOT / "src"),
-                "PATH": "/usr/bin:/bin",
-                "HOME": "/tmp",
-            },
+            env=_subprocess_env(),
         )
         if result.returncode != 0:
             return False, f"build_hourly_state exited {result.returncode}: {result.stderr[:500]}", 0

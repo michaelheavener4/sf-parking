@@ -470,3 +470,12 @@ class TestModuleStructure:
         assert match, "CHECK constraint not found in migration"
         valid = {s.strip().strip("'") for s in match.group(1).split(",")}
         assert valid == {"running", "success", "data_stale", "ingestion_failed", "forecast_failed", "verification_failed"}
+
+    def test_subprocess_env_preserves_database_url_and_prepends_src(self, monkeypatch):
+        mod = _import_pipeline()
+        monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@db.internal:5432/custom")
+        monkeypatch.setenv("PYTHONPATH", "/existing/path")
+        env = mod._subprocess_env()
+        assert env["DATABASE_URL"] == "postgresql://u:p@db.internal:5432/custom"
+        assert env["PYTHONPATH"].startswith(str(REPO_ROOT / "src"))
+        assert "/existing/path" in env["PYTHONPATH"]

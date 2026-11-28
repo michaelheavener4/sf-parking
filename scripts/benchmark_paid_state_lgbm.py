@@ -230,8 +230,7 @@ def train_model(train: pd.DataFrame, validation: pd.DataFrame):
     model.fit(
         train[FEATURES],
         train["target"],
-        eval_X=validation[FEATURES],
-        eval_y=validation["target"],
+        eval_set=[(validation[FEATURES], validation["target"])],
         callbacks=[lgb.early_stopping(50, verbose=False)],
     )
     return model
