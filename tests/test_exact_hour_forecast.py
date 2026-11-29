@@ -27,9 +27,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def _server_available() -> bool:
     try:
         conn = connect()
-        conn.run("SELECT 1")
+        rows = conn.run(
+            "SELECT 1 FROM parking_state_hourly WHERE slot_start <= NOW() LIMIT 1"
+        )
         conn.close()
-        return True
+        return bool(rows)
     except (OSError, pg8000.Error):
         return False
 
